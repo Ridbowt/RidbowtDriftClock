@@ -11,7 +11,7 @@ uses
 const
   APP_NAME    = 'RidbowtDriftClock';
   APP_VERSION = '1.4.1';
-  APP_DATE    = '2026-12-23';
+  APP_DATE    = '2026-12-28';
   APP_URL     = 'https://github.com/Ridbowt/RidbowtDriftClock';
   LICENSE_DSEG_PATH = 'LICENSES\DSEG7\OFL.txt';
   LICENSE_NOTO_PATH = 'LICENSES\NotoSans\OFL.txt';
