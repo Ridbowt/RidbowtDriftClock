@@ -21,6 +21,8 @@ type
   private
     FStarted: Boolean;
     FTimer: TTimer;
+    FLastTick: Int64;
+    FNextFrameCounter: Int64;
     FX, FY: Double;
     FVX, FVY: Double;
     FMaxX, FMaxY: Double;
@@ -72,11 +74,15 @@ implementation
 var
   GSecondaryForms: array of TForm1;
 
+  GQPCFrequency: Int64 = 0;
+  GFrameInterval: Int64 = 0;
+  GUseQPC: Boolean = False;
+  GTimerResolutionSet: Boolean = False;
+
 const
   DIVIDER    = 4;
   MOUSE_SENS = 20;
 
-  TIMER_MS = 30;
   SPEED_X  = 55;
   SPEED_Y  = 37;
   SPEED_X_FAST = 110;
@@ -172,6 +178,18 @@ function RedrawWindow(hWnd: THandle; lprcUpdate: Pointer; hrgnUpdate: THandle;
 
 function GetTickCount64: Int64; stdcall; external 'kernel32.dll' name 'GetTickCount64';
 
+function QPCQueryCounter(var ACounter: Int64): LongBool;
+  stdcall; external 'kernel32.dll' name 'QueryPerformanceCounter';
+
+function QPCQueryFrequency(var AFrequency: Int64): LongBool;
+  stdcall; external 'kernel32.dll' name 'QueryPerformanceFrequency';
+
+function BeginTimerResolution(APeriod: LongWord): LongInt;
+  stdcall; external 'winmm.dll' name 'timeBeginPeriod';
+
+function EndTimerResolution(APeriod: LongWord): LongInt;
+  stdcall; external 'winmm.dll' name 'timeEndPeriod';
+
 type
   TABCWidths = record
     abcA: LongInt;
@@ -181,6 +199,33 @@ type
 
 function GetCharABCWidthsW(DC: THandle; cFirst, cLast: LongWord;
   var lpABC: TABCWidths): LongBool; stdcall; external 'gdi32.dll' name 'GetCharABCWidthsW';
+
+type
+  TMyTM = packed record
+    tmHeight: LongInt;
+    tmAscent: LongInt;
+    tmDescent: LongInt;
+    tmInternalLeading: LongInt;
+    tmExternalLeading: LongInt;
+    tmAveCharWidth: LongInt;
+    tmMaxCharWidth: LongInt;
+    tmWeight: LongInt;
+    tmOverhang: LongInt;
+    tmDigitizedAspectX: LongInt;
+    tmDigitizedAspectY: LongInt;
+    tmFirstChar: WideChar;
+    tmLastChar: WideChar;
+    tmDefaultChar: WideChar;
+    tmBreakChar: WideChar;
+    tmItalic: Byte;
+    tmUnderlined: Byte;
+    tmStruckOut: Byte;
+    tmPitchAndFamily: Byte;
+    tmCharSet: Byte;
+  end;
+
+function GetTextMetricsW(DC: THandle; var TM: TMyTM): LongBool;
+  stdcall; external 'gdi32.dll' name 'GetTextMetricsW';
 
 function ExtAlphaBlend(hdcDest: THandle; xDest, yDest, wDest, hDest: LongInt;
   hdcSrc: THandle; xSrc, ySrc, wSrc, hSrc: LongInt;
@@ -200,7 +245,7 @@ function CreateCompatibleDC(ADC: THandle): THandle;
 function DeleteDC(ADC: THandle): LongBool;
   stdcall; external 'gdi32.dll' name 'DeleteDC';
 
-{ ================= приватные шрифты ================= }
+{ ================= private fonts ================= }
 
 var
   GFontLoaded: Boolean = False;
@@ -407,7 +452,7 @@ begin
   Result := RGBToColor(r, g, b);
 end;
 
-{ ================= время и дата ================= }
+{ ================= time and date ================= }
 
 function BuildTimeStr(out AAmPm: string): string;
 var
@@ -515,20 +560,20 @@ begin
   DecodeDate(Now, y, m, d);
   wd := WeekDayName(DayOfWeek(Now), ARussian);
   case AFormat of
-    2: Result := Format('%s · %.2d.%.2d.%d', [wd, d, m, y]);
-    3: Result := Format('%s · %.2d/%.2d/%d', [wd, m, d, y]);
-    4: Result := Format('%s · %.2d %s %d', [wd, d, MonthName(m, ARussian), y]);
+    2: Result := Format('%s, %.2d.%.2d.%d', [wd, d, m, y]);
+    3: Result := Format('%s, %.2d/%.2d/%d', [wd, m, d, y]);
+    4: Result := Format('%s, %.2d %s %d', [wd, d, MonthName(m, ARussian), y]);
   else
-    Result := Format('%s · %d-%.2d-%.2d', [wd, y, m, d]);
+    Result := Format('%s, %d-%.2d-%.2d', [wd, y, m, d]);
   end;
 end;
 
-{ ================= форма ================= }
+{ ================= form ================= }
 
 constructor TForm1.Create(AOwner: TComponent);
 begin
   inherited Create(AOwner);
-  Scaled := False; // <--- ДОБАВИТЬ ЭТО
+  Scaled := False; // <--- ADD THIS
   StartClockSaver;
 end;
 
@@ -542,7 +587,25 @@ begin
   if FStarted then Exit;
   FStarted := True;
 
-  if FIsSecondary then Exit;  // вторичные формы настраиваются вручную
+  if FIsSecondary then Exit;
+
+  GUseQPC := QPCQueryFrequency(GQPCFrequency) and
+             (GQPCFrequency > 0);
+
+  if GUseQPC then
+  begin
+    GFrameInterval := GQPCFrequency div 60;
+    if GFrameInterval < 1 then
+      GFrameInterval := 1;
+  end
+  else
+  begin
+    // Fallback in case QPC is unavailable.
+    GQPCFrequency := 1000;
+    GFrameInterval := 17;
+  end;
+
+  GTimerResolutionSet := BeginTimerResolution(1) = 0;
 
   try
     SetupSaverMode;
@@ -567,14 +630,14 @@ begin
   end;
 
   if FVX < 0 then
-    FVX := -sx * TIMER_MS / 1000
+    FVX := -sx
   else
-    FVX := sx * TIMER_MS / 1000;
+    FVX := sx;
 
   if FVY < 0 then
-    FVY := -sy * TIMER_MS / 1000
+    FVY := -sy
   else
-    FVY := sy * TIMER_MS / 1000;
+    FVY := sy;
 end;
 
 procedure TForm1.SafeFallback;
@@ -602,7 +665,7 @@ begin
     if FTimer = nil then
     begin
       FTimer := TTimer.Create(Self);
-      FTimer.Interval := TIMER_MS;
+      FTimer.Interval := 1;
       FTimer.OnTimer := @Tick;
       FTimer.Enabled := True;
     end;
@@ -736,7 +799,7 @@ begin
     WindowState := wsMaximized;
     Cursor      := crNone;
 
-    // главная форма = первый монитор
+    // main form = first monitor
     SetBounds(Screen.Monitors[0].Left,
               Screen.Monitors[0].Top,
               Screen.Monitors[0].Width,
@@ -744,7 +807,7 @@ begin
     FStartX := Mouse.CursorPos.X;
     FStartY := Mouse.CursorPos.Y;
 
-    // дополнительные мониторы
+    // additional monitors
     if Screen.MonitorCount > 1 then
     begin
       SetLength(GSecondaryForms, Screen.MonitorCount - 1);
@@ -774,7 +837,7 @@ begin
         GSecondaryForms[i].OnMouseDown := @GSecondaryForms[i].FormMouseDown;
         GSecondaryForms[i].OnShow      := @GSecondaryForms[i].FormShown;
 
-        // инициализация полей
+        // field initialization
         GSecondaryForms[i].FPreview    := False;
         GSecondaryForms[i].FPreviewWnd := 0;
         GSecondaryForms[i].FOwnerWnd   := 0;
@@ -788,8 +851,8 @@ begin
         GSecondaryForms[i].FFpsText    := '';
 
         Randomize;
-        GSecondaryForms[i].FVX := SPEED_X * TIMER_MS / 1000;
-        GSecondaryForms[i].FVY := SPEED_Y * TIMER_MS / 1000;
+        GSecondaryForms[i].FVX := SPEED_X;
+        GSecondaryForms[i].FVY := SPEED_Y;
         if Random(2) = 0 then GSecondaryForms[i].FVX := -GSecondaryForms[i].FVX;
         if Random(2) = 0 then GSecondaryForms[i].FVY := -GSecondaryForms[i].FVY;
         GSecondaryForms[i].ApplySpeed;
@@ -798,7 +861,7 @@ begin
           GSecondaryForms[i].EnsureBackground;
 
         GSecondaryForms[i].FTimer := TTimer.Create(GSecondaryForms[i]);
-        GSecondaryForms[i].FTimer.Interval := TIMER_MS;
+        GSecondaryForms[i].FTimer.Interval := 1;
         GSecondaryForms[i].FTimer.OnTimer := @GSecondaryForms[i].Tick;
         GSecondaryForms[i].FTimer.Enabled := True;
 
@@ -808,8 +871,8 @@ begin
   end;
 
   Randomize;
-  FVX := SPEED_X * TIMER_MS / 1000;
-  FVY := SPEED_Y * TIMER_MS / 1000;
+  FVX := SPEED_X;
+  FVY := SPEED_Y;
   if Random(2) = 0 then FVX := -FVX;
   if Random(2) = 0 then FVY := -FVY;
   ApplySpeed;
@@ -823,7 +886,7 @@ begin
     EnsureBackground;
 
   FTimer := TTimer.Create(Self);
-  FTimer.Interval := TIMER_MS;
+  FTimer.Interval := 1;
   FTimer.OnTimer := @Tick;
   FTimer.Enabled := True;
 end;
@@ -849,6 +912,12 @@ begin
   end;
   ReleaseBackground;
   UnloadClockFont;
+
+  if not FIsSecondary and GTimerResolutionSet then
+  begin
+    EndTimerResolution(1);
+    GTimerResolutionSet := False;
+  end;
 end;
 
 procedure TForm1.FormResize(Sender: TObject);
@@ -877,8 +946,8 @@ begin
 
     if FIsSecondary then
     begin
-      // вторичное окно: держим СОБСТВЕННЫЕ координаты своего монитора,
-      // не максимизируем и не тянем фокус
+      // secondary window: keep coordinates owned by its own monitor,
+      // do not maximize or pull focus
       Windows.SetWindowPos(Handle, HWND_TOPMOST, Left, Top, Width, Height,
         SWP_SHOWWINDOW or SWP_FRAMECHANGED);
       RedrawWindow(Handle, nil, 0, RDW_FLAGS);
@@ -918,6 +987,9 @@ begin
 end;
 
 procedure TForm1.Tick(Sender: TObject);
+var
+  CurrentCounter: Int64;
+  DeltaTime: Double;
 begin
   if FStartupAction <> 0 then
   begin
@@ -933,18 +1005,58 @@ begin
     Exit;
   end;
 
-  Inc(FReloadMs, TIMER_MS);
+  if GUseQPC then
+  begin
+    if not QPCQueryCounter(CurrentCounter) then Exit;
+  end
+  else
+    CurrentCounter := GetTickCount64;
+
+  // Initialize the first frame schedule.
+  if FNextFrameCounter = 0 then
+  begin
+    FNextFrameCounter := CurrentCounter;
+    FLastTick := CurrentCounter;
+  end;
+
+  // Do nothing until the next frame is due.
+  if CurrentCounter < FNextFrameCounter then Exit;
+
+  // Do not try to reproduce skipped frames.
+  if CurrentCounter - FNextFrameCounter > GFrameInterval * 3 then
+    FNextFrameCounter := CurrentCounter;
+
+  FNextFrameCounter := FNextFrameCounter + GFrameInterval;
+
+  // Real time between frames.
+  if FLastTick = 0 then
+    DeltaTime := 0
+  else
+    DeltaTime := (CurrentCounter - FLastTick) / GQPCFrequency;
+
+  FLastTick := CurrentCounter;
+
+  // Prevent a sharp jump after a delay.
+  if DeltaTime > 0.1 then
+    DeltaTime := 0.1;
+
+  // Reload the configuration once per second.
+  Inc(FReloadMs, Round(DeltaTime * 1000));
+
   if FReloadMs >= 1000 then
   begin
     FReloadMs := 0;
+
     if Cfg.FileChanged then
     begin
       Cfg.Load;
       ApplySpeed;
+
       if Cfg.UseAtmosphericBackground then
         EnsureBackground
       else
         ReleaseBackground;
+
       Invalidate;
     end;
   end;
@@ -957,8 +1069,9 @@ begin
     Exit;
   end;
 
-  FX := FX + FVX;
-  FY := FY + FVY;
+  // Movement in pixels per second.
+  FX := FX + FVX * DeltaTime;
+  FY := FY + FVY * DeltaTime;
 
   if FX <= 0 then
   begin
@@ -1151,6 +1264,8 @@ var
   attempt: Integer;
   k: Double;
   baseC: TColor;
+  ampmC: TColor;
+  ampmLeftPad, ampmRightPad, ampmInkW: Integer;
   use12: Boolean;
   showDate: Boolean;
   tNow: Int64;
@@ -1159,8 +1274,11 @@ var
   bf: TMyBlendFunc;
   hh, mm, ss, ms: Word;
   blinkPhase: Integer;
+  bottomTrim: Integer;
 
   procedure Measure;
+  var
+    tm: TMyTM;
   begin
     SetupClockFont(Canvas, -clockPx);
     Canvas.Brush.Style := bsClear;
@@ -1188,20 +1306,33 @@ var
     ampmPx := clockPx * AMPM_SIZE_PERCENT div 100;
     datePx := clockPx * DATE_SIZE_PERCENT div 100;
 
-    // Убираем жесткие лимиты, чтобы шрифт мог сжиматься в превью
+    // Remove hard limits so the font can shrink in the preview
     if ampmPx < 1 then ampmPx := 1;
     if datePx < 1 then datePx := 1;
 
+    ampmLeftPad := 0;
+    ampmRightPad := 0;
     if use12 then
     begin
       SetupAuxFont(Canvas, -ampmPx);
       ampmW := Canvas.TextWidth(ampm);
       ampmH := Canvas.TextHeight(ampm);
+      if Length(ampm) > 0 then
+      begin
+        if GetCharABCWidthsW(Canvas.Handle, Ord(ampm[1]), Ord(ampm[1]), abc) then
+          if abc.abcA > 0 then ampmLeftPad := abc.abcA;
+        if GetCharABCWidthsW(Canvas.Handle, Ord(ampm[Length(ampm)]),
+             Ord(ampm[Length(ampm)]), abc) then
+          if abc.abcC > 0 then ampmRightPad := abc.abcC;
+      end;
+      ampmInkW := ampmW - ampmLeftPad - ampmRightPad;
+      if ampmInkW < 0 then ampmInkW := 0;
     end
     else
     begin
       ampmW := 0;
       ampmH := 0;
+      ampmInkW := 0;
     end;
 
     if showDate then
@@ -1217,17 +1348,29 @@ var
     end;
 
     gapH := clockPx div 10;
-    if gapH < 1 then gapH := 1; // Было 4
+    if gapH < 1 then gapH := 1; // Previously 4
     gapV := clockPx div 8;
-    if gapV < 1 then gapV := 1; // Было 4
+    if gapV < 1 then gapV := 1; // Previously 4
 
     clockBlockW := clockInkW;
-    if use12 then clockBlockW := clockInkW + gapH + ampmW;
+    if use12 then clockBlockW := clockInkW + gapH + ampmInkW;
 
     compW := clockBlockW;
     if dateW > compW then compW := dateW;
     compH := clockH;
     if showDate then compH := clockH + gapV + dateH;
+
+    // the date/time glyphs have no descenders: trim the empty descent area
+    // so the bottom edge of the ink reaches the screen edge
+    bottomTrim := 0;
+    if showDate then
+      SetupAuxFont(Canvas, -datePx)
+    else
+      SetupClockFont(Canvas, -clockPx);
+    if GetTextMetricsW(Canvas.Handle, tm) then
+      bottomTrim := tm.tmDescent;
+    compH := compH - bottomTrim;
+    if compH < 1 then compH := 1;
   end;
 
   procedure RenderSprite;
@@ -1255,7 +1398,8 @@ var
     if use12 then
     begin
       SetupAuxFont(FSprite.Canvas, -ampmPx);
-      DrawLedPart(FSprite.Canvas, SPRITE_PAD + ampmX0, SPRITE_PAD + ampmY0, ampm, baseC, 0);
+      DrawLedPart(FSprite.Canvas, SPRITE_PAD + ampmX0 - ampmLeftPad,
+        SPRITE_PAD + ampmY0, ampm, ampmC, 0);
     end;
 
     if showDate then
@@ -1264,7 +1408,7 @@ var
       DrawLedPart(FSprite.Canvas, SPRITE_PAD + dateX0, SPRITE_PAD + dateY0, dateStr, baseC, 0);
     end;
 
-    // забираем пиксели из битмапа в собственный DIB и проставляем альфу там
+    // copy pixels from the bitmap into a private DIB and set alpha there
     if FSpriteDC <> 0 then DeleteDC(FSpriteDC);
     if FSpriteSec <> 0 then DeleteObject(FSpriteSec);
     FSpriteDC := 0;
@@ -1273,7 +1417,7 @@ var
     FillChar(bmi, SizeOf(bmi), 0);
     bmi.bmiHeader.biSize := SizeOf(TMyBmiHeader);
     bmi.bmiHeader.biWidth := FSprite.Width;
-    bmi.bmiHeader.biHeight := -FSprite.Height;   // строки сверху вниз
+    bmi.bmiHeader.biHeight := -FSprite.Height;   // rows top to bottom
     bmi.bmiHeader.biPlanes := 1;
     bmi.bmiHeader.biBitCount := 32;
     bmi.bmiHeader.biCompression := 0;
@@ -1312,7 +1456,7 @@ var
         hr := rr * 255 div mm;
         hg := gg * 255 div mm;
         hb := bb * 255 div mm;
-        // затемнение запекаем в RGB: оно не может потеряться при смешивании
+        // bake the darkening into RGB; it cannot be lost during blending
         if Cfg.DimBrightness then
         begin
           hr := Round(hr * DIM_FACTOR);
@@ -1322,7 +1466,7 @@ var
         prow^.rgbRed := hr;
         prow^.rgbGreen := hg;
         prow^.rgbBlue := hb;
-        prow^.rgbReserved := mm;   // альфа = форма свечения, без затемнения
+        prow^.rgbReserved := mm;   // alpha = glow shape, without darkening
       end;
       Inc(prow);
       Inc(n);
@@ -1363,15 +1507,20 @@ begin
     dateStr := '';
   baseC    := ClockColorRGB(Cfg.ClockColor);
 
-  clockPx := ClientHeight div DIVIDER;
-  if clockPx < 2 then clockPx := 2; // Убрали жесткий лимит 10
+  // AM/PM inherits the clock color
+  ampmC := baseC;
+  if Cfg.ClockColor = CLOCK_COLOR_TRAFFIC then
+    ampmC := TrafficLightColor(0);
 
-  // Увеличили количество попыток с 2 до 10 для надежности
+  clockPx := ClientHeight div DIVIDER;
+  if clockPx < 2 then clockPx := 2; // Removed the hard 10-pixel limit
+
+  // Increased the number of attempts from 2 to 10 for reliability
   for attempt := 1 to 10 do
   begin
     Measure;
 
-    // Если всё влезает в экран с небольшим отступом — выходим из цикла
+    // If everything fits on the screen with a small margin, exit the loop
     if (compW <= ClientWidth - 2) and (compH <= ClientHeight - 2) then
       Break;
 
@@ -1398,6 +1547,8 @@ begin
   ampmY0     := (clockH - ampmH) div 2;
   dateY0     := clockH + gapV;
 
+  // boundaries follow the actual sprite (including glow padding),
+  // so the visible edge of the date/time reaches the screen edge
   FMaxX := ClientWidth - compW;
   FMaxY := ClientHeight - compH;
   if FMaxX < 0 then FMaxX := 0;

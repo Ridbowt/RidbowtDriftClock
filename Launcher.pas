@@ -154,7 +154,7 @@ begin
   end;
 end;
 
-{ ---------- пути и состояние ---------- }
+{ ---------- paths and state ---------- }
 
 function SystemDir: string;
 var
@@ -267,7 +267,7 @@ begin
   RefreshSystemParams;
 end;
 
-{ ---------- безопасное завершение своих процессов ---------- }
+{ ---------- safely terminate our processes ---------- }
 
 function EnumCloseProc(W: THandle; L: LPARAM): LongBool; stdcall;
 var
@@ -365,10 +365,10 @@ begin
   FindOurProcesses(ATarget, pl);
   if pl.Count = 0 then Exit;
 
-  // 1) штатное закрытие всех своих окон
+  // 1) normally close all of our windows
   EnumWindows(@EnumCloseProc, LPARAM(PtrUInt(@pl)));
 
-  // 2) ждём до 3 секунд
+  // 2) wait up to 3 seconds
   waited := 0;
   while waited < 3000 do
   begin
@@ -380,7 +380,7 @@ begin
     Inc(waited, 100);
   end;
 
-  // 3) крайняя мера: только PROCESS_TERMINATE
+  // 3) last resort: PROCESS_TERMINATE only
   for i := 0 to pl.Count - 1 do
   begin
     h := OpenProcess(PROCESS_TERMINATE, False, pl.Pids[i]);
@@ -391,7 +391,7 @@ begin
     end;
   end;
 
-  // ждём реального исчезновения процессов
+  // wait for the processes to actually disappear
   waited := 0;
   while waited < 3000 do
   begin
@@ -442,7 +442,7 @@ begin
     Application.MessageBox(PChar(S), PChar(PANEL_CAPTION), MB_OK or MB_ICONINFORMATION);
 end;
 
-{ ---------- воркеры ---------- }
+{ ---------- workers ---------- }
 
 procedure RunInstallWorker;
 var
@@ -456,8 +456,8 @@ begin
 
   StopOurProcesses(dst);
 
-  // A: копируем во временный файл рядом и заменяем атомарно,
-  // чтобы сбой копирования не оставил битый .scr в System32
+  // A: copy to a temporary file nearby and replace it atomically,
+  // so a copy failure does not leave a corrupted .scr in System32
   tmpFile := dst + '.new';
   DeleteFileW(PWideChar(UTF8Decode(tmpFile)));
   if not CopyFileW(PWideChar(UTF8Decode(src)), PWideChar(UTF8Decode(tmpFile)), False) then
@@ -493,8 +493,8 @@ begin
     Exit;
   end;
 
-  // B (согласованная поправка): регистрируем ТОЛЬКО при свежей установке.
-  // При reinstall регистрация, ScreenSaveActive и таймауты не трогаются вообще.
+  // B (agreed adjustment): register ONLY for a fresh installation.
+  // During reinstall, registration, ScreenSaveActive, and timeouts are left untouched.
   if not existed then
     RegisterScreenSaver(dst);
 
@@ -626,7 +626,7 @@ begin
     InfoMsg('Uninstall was cancelled or could not start.', True);
 end;
 
-{ ---------- панель ---------- }
+{ ---------- panel ---------- }
 
 type
   TButtonIcon = (biNone, biInstall, biReinstall, biRun, biSettings,
@@ -993,8 +993,8 @@ var
 begin
   wasInstalled := FileInstalled;
 
-  // C: подтверждение только когда файл уже есть; фокус по умолчанию на No,
-  // закрытие крестиком = отмена
+  // C: confirm only when the file already exists; default focus is No,
+  // closing via the X button means cancel
   if wasInstalled then
     if Application.MessageBox(
       PChar('Do you want to reinstall Ridbowt Drift Clock?'),
@@ -1002,7 +1002,7 @@ begin
       MB_YESNO or MB_ICONQUESTION or MB_DEFBUTTON2) <> IDYES then
       Exit;
 
-  // .scr не имеет глагола runas — повышаем права через .exe-копию
+  // .scr does not support the runas verb; elevate through an .exe copy
   tmp := IncludeTrailingPathDelimiter(GetTempDir) + 'RidbowtDriftClock_setup.exe';
   if not CopyFileW(PWideChar(UTF8Decode(ParamStr(0))), PWideChar(UTF8Decode(tmp)), False) then
   begin
@@ -1015,7 +1015,7 @@ begin
   Cfg.Load;
   RefreshState;
 
-  // D: системное окно открываем только после свежей установки
+  // D: open the system window only after a fresh installation
   if (not wasInstalled) and FileInstalled and IsRegistered then
     OpenScreenSaverSettings(TargetPath);
 end;
@@ -1027,8 +1027,8 @@ begin
   wFile := UTF8Decode(ParamStr(0));
   wPar := UTF8Decode('/s');
   ShellExecuteW(0, 'open', PWideChar(wFile), PWideChar(wPar), nil, 1);
-  // панель не закрываем: заставка (fsStayOnTop) сама накроет её,
-  // а после выхода из заставки панель останется доступной
+  // keep the panel open: the screensaver (fsStayOnTop) covers it,
+  // and the panel remains available after exiting the screensaver
 end;
 
 procedure TPanelForm.DoSettings(Sender: TObject);

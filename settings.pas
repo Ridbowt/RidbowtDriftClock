@@ -10,11 +10,11 @@ uses
 
 const
   APP_NAME    = 'RidbowtDriftClock';
-  APP_VERSION = '1.4.0';
-  APP_DATE    = '2026-11-28';
+  APP_VERSION = '1.4.1';
+  APP_DATE    = '2026-12-23';
   APP_URL     = 'https://github.com/Ridbowt/RidbowtDriftClock';
-  APP_LICENSE_DSEG = 'https://github.com/Ridbowt/RidbowtDriftClock/blob/main/LICENSES/DSEG7/OFL.txt';
-  APP_LICENSE_NOTO = 'https://github.com/Ridbowt/RidbowtDriftClock/blob/main/LICENSES/NotoSans/OFL.txt';
+  LICENSE_DSEG_PATH = 'LICENSES\DSEG7\OFL.txt';
+  LICENSE_NOTO_PATH = 'LICENSES\NotoSans\OFL.txt';
 
   INI_NAME = 'ClockSaver.ini';
   CLOCK_COLOR_COUNT = 8;
@@ -81,6 +81,9 @@ const
 function ShellExecuteA(hWnd: THandle; lpOperation, lpFile, lpParameters,
   lpDirectory: PChar; nShowCmd: LongInt): THandle; stdcall;
   external 'shell32.dll' name 'ShellExecuteA';
+function ShellExecuteW(hWnd: THandle; lpOperation, lpFile, lpParameters,
+  lpDirectory: PWideChar; nShowCmd: LongInt): THandle; stdcall;
+  external 'shell32.dll' name 'ShellExecuteW';
 function CreateMutexW(lpMutexAttributes: Pointer; bInitialOwner: LongBool;
   lpName: PWideChar): THandle; stdcall; external 'kernel32.dll' name 'CreateMutexW';
 function ReleaseMutex(hMutex: THandle): LongBool; stdcall;
@@ -1217,10 +1220,47 @@ end;
 
 procedure TGSettingsForm.LicenseClick(Sender: TObject);
 var
-  u: string;
+  ResourceName: string;
+  TempFile: string;
+  WideTempFile: UnicodeString;
+  ResourceStream: TResourceStream;
 begin
-  if Sender = lblLicDseg then u := APP_LICENSE_DSEG else u := APP_LICENSE_NOTO;
-  ShellExecuteA(0, 'open', PChar(u), nil, nil, 1);
+  if Sender = lblLicDseg then
+    ResourceName := 'LICENSE_DSEG'
+  else
+    ResourceName := 'LICENSE_NOTO';
+
+  TempFile := IncludeTrailingPathDelimiter(GetTempDir(False)) +
+    'RidbowtDriftClock_' + ResourceName + '.txt';
+
+  try
+    ResourceStream := TResourceStream.Create(
+      HInstance, ResourceName, PChar(PtrUInt(10)));
+    try
+      ResourceStream.SaveToFile(TempFile);
+    finally
+      ResourceStream.Free;
+    end;
+
+    WideTempFile := UTF8Decode(TempFile);
+
+    ShellExecuteW(
+      0,
+      PWideChar(UnicodeString('open')),
+      PWideChar(WideTempFile),
+      nil,
+      nil,
+      1
+    );
+
+  except
+    on E: Exception do
+      Application.MessageBox(
+        PChar('Unable to open license:' + LineEnding + E.Message),
+        PChar(APP_NAME),
+        MB_OK or MB_ICONWARNING
+      );
+  end;
 end;
 
 procedure TGSettingsForm.Build;
